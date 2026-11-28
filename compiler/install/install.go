@@ -53,6 +53,9 @@ type Installer struct {
 	Write func(dev, src, sum string, progress func(step string, done, total int64)) error
 	// Finish puts files on the installed system on dev (InstallFiles).
 	Finish func(dev string, files []File) error
+	// Boot makes dev start on older UEFI firmware too (MakeBootable): it
+	// returns a note for each step that didn't work.
+	Boot func(dev string) []string
 	// Run runs a command for hardware.txt and returns its output.
 	Run func(name string, args ...string) ([]byte, error)
 
@@ -182,6 +185,14 @@ func (in *Installer) Install() (err error) {
 	}
 	if err := in.Finish(dev, files); err != nil {
 		return fmt.Errorf("setting up the installed system: %w", err)
+	}
+	if notes := in.Boot(dev); len(notes) == 0 {
+		in.say("  Added a \"rollgate\" entry to the computer's boot list.")
+	} else {
+		for _, n := range notes {
+			in.say("  Note: %s", n)
+		}
+		in.say("  If the computer doesn't start from %s, choose it in its boot menu (often F8, F11 or F12).", disk.Name)
 	}
 	in.say("\nrollgate is installed on %s.", disk.Name)
 	in.say("When it starts, it sets itself up and asks you to choose a password.")

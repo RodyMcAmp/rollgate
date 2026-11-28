@@ -12,6 +12,9 @@ linux-firmware-intel
 linux-firmware-realtek
 # Unpacks the router image.
 zstd
+# Adds the installed disk to the firmware's boot list: older UEFI firmware (the
+# pilot's 2013 ASUS board) won't start an internal disk without an entry.
+efibootmgr
 dosfstools
 # Builds the stick's boot loader at image build time.
 grub

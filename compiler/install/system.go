@@ -168,6 +168,67 @@ func InstallFiles(dev string, files []File) error {
 	return err
 }
 
+// bootLoader is where the router image's GRUB lives on its ESP, partition 1
+// (grub-install --removable, ADR 0009).
+const bootLoader = `\EFI\BOOT\BOOTX64.EFI`
+
+// MakeBootable makes the disk dev, which WriteImage wrote, start on older UEFI
+// firmware too, such as AMI Aptio boards from 2011 to 2013, which the pilot's
+// ASUS P8Z68-M PRO showed: the installed disk didn't start, though the image
+// boots everywhere else from its fallback path.
+//
+//   - The image is smaller than the disk, so its backup GPT header sits at the
+//     image's end, not the disk's. The first boot moves it, but some firmware
+//     rejects the disk before that. sfdisk moves it to the end now.
+//   - Some firmware looks for the fallback path, EFI/BOOT/BOOTX64.EFI, only on
+//     removable media; an internal disk needs an entry in the firmware's boot
+//     list. efibootmgr adds one named "rollgate", first in the boot order,
+//     after removing an older one by that name. It points at the same file the
+//     fallback path does, so updates and rollbacks need nothing more.
+//
+// It returns a note for each step that failed; neither stops the install,
+// since most firmware boots the disk without them.
+func MakeBootable(dev string) []string {
+	var notes []string
+	if err := run("sfdisk", "--relocate", "gpt-bak-std", dev); err != nil {
+		notes = append(notes, fmt.Sprintf("couldn't move the partition table's backup to the end of the disk (%v); the first start does it", err))
+	}
+	out, err := exec.Command("efibootmgr").CombinedOutput()
+	if err != nil {
+		return append(notes, fmt.Sprintf("couldn't read the computer's boot list: %v: %s", err, strings.TrimSpace(string(out))))
+	}
+	for _, num := range bootEntries(string(out), "rollgate") {
+		if err := run("efibootmgr", "--quiet", "--bootnum", num, "--delete-bootnum"); err != nil {
+			notes = append(notes, fmt.Sprintf("couldn't remove the old rollgate boot entry %s: %v", num, err))
+		}
+	}
+	if err := run("efibootmgr", "--quiet", "--create", "--disk", dev, "--part", "1",
+		"--label", "rollgate", "--loader", bootLoader); err != nil {
+		notes = append(notes, fmt.Sprintf("couldn't add rollgate to the computer's boot list: %v", err))
+	}
+	return notes
+}
+
+// bootEntries returns the numbers of efibootmgr's entries named label, from
+// lines such as "Boot0003* rollgate	HD(1,GPT,...)".
+func bootEntries(efibootmgr, label string) []string {
+	var nums []string
+	for _, line := range strings.Split(efibootmgr, "\n") {
+		rest, ok := strings.CutPrefix(line, "Boot")
+		if !ok || len(rest) < 5 {
+			continue
+		}
+		num, name := rest[:4], strings.TrimLeft(rest[4:], "* ")
+		if _, err := strconv.ParseUint(num, 16, 16); err != nil {
+			continue // BootCurrent:, BootOrder:, ...
+		}
+		if name, _, _ = strings.Cut(name, "\t"); strings.TrimSpace(name) == label {
+			nums = append(nums, num)
+		}
+	}
+	return nums
+}
+
 // partition returns the device of dev's partition that starts at offset,
 // waiting a few seconds for the kernel to make it; "" if it doesn't.
 func partition(dev string, offset int64) string {
