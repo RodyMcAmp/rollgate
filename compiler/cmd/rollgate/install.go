@@ -52,7 +52,7 @@ func installCmd(args []string, stdout, stderr io.Writer) int {
 	in := &install.Installer{
 		Out: out, Lines: lines, Root: "/", Now: time.Now,
 		Probe: install.Probe, WaitLink: install.WaitLink,
-		Write: install.WriteImage, Finish: install.InstallFiles,
+		Write: install.WriteImage, Finish: install.InstallFiles, Boot: install.MakeBootable,
 		Run: func(name string, args ...string) ([]byte, error) { return exec.Command(name, args...).Output() },
 	}
 	if mountPoint(*stick) {

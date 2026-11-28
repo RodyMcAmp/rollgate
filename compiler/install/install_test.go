@@ -353,8 +353,10 @@ func fakeComputer(t *testing.T) (root, stick string) {
 }
 
 type fakeRun struct {
-	writes   []string
-	finished []File
+	writes    []string
+	finished  []File
+	booted    []string
+	bootNotes []string
 }
 
 func newInstaller(root, stick string, f *fakeRun, typed ...string) (*Installer, *bytes.Buffer) {
@@ -385,8 +387,52 @@ func newInstaller(root, stick string, f *fakeRun, typed ...string) (*Installer, 
 			return nil
 		},
 		Finish: func(dev string, files []File) error { f.finished = files; return nil },
+		Boot:   func(dev string) []string { f.booted = append(f.booted, dev); return f.bootNotes },
 		Run:    func(string, ...string) ([]byte, error) { return []byte("00:02.0 Ethernet controller: Realtek\n"), nil },
 	}, &out
+}
+
+// TestInstallMakesTheDiskBootable: after writing, the disk gets its boot entry
+// (older UEFI firmware needs one, ADR 0021's pilot); a step that fails is a
+// note, not a failed install.
+func TestInstallMakesTheDiskBootable(t *testing.T) {
+	root, stick := fakeComputer(t)
+	var f fakeRun
+	in, out := newInstaller(root, stick, &f, "erase")
+	if err := in.Install(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if len(f.booted) != 1 || f.booted[0] != filepath.Join(root, "dev/sda") {
+		t.Errorf("Boot calls: %v", f.booted)
+	}
+	if !strings.Contains(out.String(), `Added a "rollgate" entry to the computer's boot list.`) {
+		t.Errorf("output:\n%s", out)
+	}
+
+	root, stick = fakeComputer(t)
+	f = fakeRun{bootNotes: []string{"couldn't add rollgate to the computer's boot list: no efivars"}}
+	in, out = newInstaller(root, stick, &f, "erase")
+	if err := in.Install(); err != nil {
+		t.Fatalf("a failed boot entry stopped the install: %v\n%s", err, out)
+	}
+	for _, want := range []string{"Note: couldn't add rollgate", "choose it in its boot menu", "rollgate is installed on sda."} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestBootEntries(t *testing.T) {
+	out := "BootCurrent: 0001\nTimeout: 1 seconds\nBootOrder: 0003,0001,0000\n" +
+		"Boot0000* UEFI: TransMemory\tPciRoot(0x0)/USB(0x1,0x0)\n" +
+		"Boot0001* Windows Boot Manager\tHD(1,GPT,...)\n" +
+		"Boot0003* rollgate\tHD(1,GPT,2b9c...)/File(\\EFI\\BOOT\\BOOTX64.EFI)\n" +
+		"Boot000A  rollgate\tHD(1,GPT,77aa...)\n" +
+		"Boot0004* rollgate-old\tHD(1,GPT,...)\n"
+	got := bootEntries(out, "rollgate")
+	if strings.Join(got, ",") != "0003,000A" {
+		t.Errorf("bootEntries = %v, want [0003 000A]", got)
+	}
 }
 
 func TestInstallWritesOnlyAfterErase(t *testing.T) {

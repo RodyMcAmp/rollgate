@@ -36,7 +36,7 @@ log() { echo "==> $*"; }
 [[ $EUID -eq 0 ]] || die "must run as root"
 [[ -f $installer ]] || die "no installer image at $installer (run: make installer)"
 for f in "$ovmf_code" "$ovmf_vars"; do [[ -f $f ]] || die "missing UEFI firmware $f (install edk2-ovmf)"; done
-for tool in qemu-system-x86_64 qemu-img ssh-keygen mkfifo; do
+for tool in qemu-system-x86_64 qemu-img ssh-keygen mkfifo sfdisk; do
   command -v "$tool" >/dev/null || die "missing '$tool' (see docs/dev-setup.md)"
 done
 if [[ -w /dev/kvm ]]; then
@@ -149,7 +149,16 @@ expect "rollgate is installed on vda."
 expect "Remove the USB stick, then press Enter to restart."
 stop_vm
 disk_blank && die "the disk is still blank"
-log "  refused twice, then installed"
+# Older UEFI firmware (the pilot's 2013 ASUS board) didn't start the installed disk:
+# the backup GPT must be at the disk's end, and the firmware's boot list must have
+# an entry for it.
+qemu-img convert -O raw "$work/disk.qcow2" "$work/disk.raw"
+verify=$(sfdisk --verify "$work/disk.raw" 2>&1) || true
+[[ $verify != *"backup GPT table is not on the end"* ]] || die "the backup GPT isn't at the end of the disk: $verify"
+rm -f "$work/disk.raw"
+grep -qF 'Added a "rollgate" entry to the computer' "$serial" || die "the installer added no boot entry (log: $serial)"
+LC_ALL=C grep -qa "r.o.l.l.g.a.t.e" "$work/vars.fd" || die "the firmware's variables have no rollgate boot entry"
+log "  refused twice, then installed; the backup GPT is at the disk's end and the firmware has a rollgate boot entry"
 
 log "3. the stick has the reports"
 mount -o loop,ro,offset="$fat_offset" "$work/stick.img" "$work/fat"
